@@ -18,12 +18,14 @@ import { LogItem } from '../components/LogItem';
 import { InputField } from '../components/InputField';
 import { useAppStore, selectActiveVehicle, selectVehicleRecords } from '../store/useAppStore';
 import { calculateOilStatus, formatKM } from '../utils/statusEngine';
+import { parseOdometer } from '../utils/validation';
+import { useAppClock } from '../hooks/useAppClock';
 import { Bike, Droplet, BarChart2 } from 'lucide-react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 interface DashboardScreenProps {
   onAddVehicle: () => void;
-  onOilChange: () => void;
+  onOilChange: (vehicleId: string) => void;
 }
 
 export function DashboardScreen({ onAddVehicle, onOilChange }: DashboardScreenProps) {
@@ -37,14 +39,14 @@ export function DashboardScreen({ onAddVehicle, onOilChange }: DashboardScreenPr
     useShallow(activeVehicle ? selectVehicleRecords(activeVehicle.id) : () => [])
   );
 
-  const [refreshing, setRefreshing] = useState(false);
+  const { now, refresh } = useAppClock();
   const [showUpdateKM, setShowUpdateKM] = useState(false);
   const [newKM, setNewKM] = useState('');
 
   const statusData = useMemo(() => {
     if (!activeVehicle) return null;
-    return calculateOilStatus(activeVehicle, records, settings);
-  }, [activeVehicle, records, settings]);
+    return calculateOilStatus(activeVehicle, records, settings, now);
+  }, [activeVehicle, records, settings, now]);
 
   function handleUpdateKM() {
     if (!activeVehicle) return;
@@ -54,13 +56,17 @@ export function DashboardScreen({ onAddVehicle, onOilChange }: DashboardScreenPr
 
   function confirmUpdateKM() {
     if (!activeVehicle) return;
-    const km = Number(newKM);
-    if (isNaN(km) || km < 0) {
+    const km = parseOdometer(newKM);
+    if (km === null) {
       Alert.alert('Error', 'Masukkan angka KM yang valid');
       return;
     }
-    updateKM(activeVehicle.id, km);
-    setShowUpdateKM(false);
+    try {
+      updateKM(activeVehicle.id, km);
+      setShowUpdateKM(false);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Gagal memperbarui KM');
+    }
   }
 
   if (!activeVehicle || !statusData) {
@@ -85,7 +91,7 @@ export function DashboardScreen({ onAddVehicle, onOilChange }: DashboardScreenPr
     <SafeAreaView style={styles.container} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); setTimeout(() => setRefreshing(false), 500); }} />}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} /> }
         showsVerticalScrollIndicator={false}
       >
         {/* Header */}
@@ -120,7 +126,7 @@ export function DashboardScreen({ onAddVehicle, onOilChange }: DashboardScreenPr
         {/* Action Buttons */}
         <View style={styles.actionRow}>
           <ActionButton title="Perbarui KM" onPress={handleUpdateKM} variant="secondary" icon={<BarChart2 size={16} color={colors.textPrimary} />} style={{ flex: 1 }} />
-          <ActionButton title="Ganti Oli" onPress={onOilChange} variant="primary" icon={<Droplet size={16} color={colors.surface} />} style={{ flex: 1 }} />
+          <ActionButton title="Ganti Oli" onPress={() => onOilChange(activeVehicle.id)} variant="primary" icon={<Droplet size={16} color={colors.surface} />} style={{ flex: 1 }} />
         </View>
 
         {/* Riwayat */}

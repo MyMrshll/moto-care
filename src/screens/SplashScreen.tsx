@@ -2,12 +2,12 @@
  * SplashScreen — Logo + auto-navigate
  */
 
-import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, Animated, Pressable } from 'react-native';
 import { colors } from '../theme/colors';
 import { typography } from '../theme/typography';
-import { layout, spacing } from '../theme/spacing';
 import { useAppStore } from '../store/useAppStore';
+import { useStoreHydration } from '../hooks/useStoreHydrated';
 import { Droplet } from 'lucide-react-native';
 
 interface SplashScreenProps {
@@ -18,11 +18,13 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.8)).current;
   const subtitleAnim = useRef(new Animated.Value(0)).current;
-  const vehicles = useAppStore((s) => s.vehicles);
+  const { hydrated, failed, retry } = useStoreHydration();
+  const [minimumElapsed, setMinimumElapsed] = useState(false);
+  const finished = useRef(false);
 
   useEffect(() => {
     // Animasi masuk
-    Animated.parallel([
+    const entrance = Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
         duration: 600,
@@ -34,24 +36,33 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
         friction: 7,
         useNativeDriver: true,
       }),
-    ]).start();
+    ]);
+    entrance.start();
 
     // Subtitle muncul setelah logo
-    setTimeout(() => {
-      Animated.timing(subtitleAnim, {
-        toValue: 1,
-        duration: 400,
-        useNativeDriver: true,
-      }).start();
-    }, 400);
+    const subtitle = Animated.timing(subtitleAnim, {
+      toValue: 1,
+      duration: 400,
+      useNativeDriver: true,
+    });
+    const subtitleTimer = setTimeout(() => subtitle.start(), 400);
 
-    // Navigate setelah 2.5 detik
-    const timer = setTimeout(() => {
-      onFinish(vehicles.length > 0);
-    }, 2500);
+    // Keep the animation visible, but never use this delay as hydration readiness.
+    const timer = setTimeout(() => setMinimumElapsed(true), 2500);
 
-    return () => clearTimeout(timer);
-  }, []);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(subtitleTimer);
+      entrance.stop();
+      subtitle.stop();
+    };
+  }, [fadeAnim, scaleAnim, subtitleAnim]);
+
+  useEffect(() => {
+    if (!hydrated || !minimumElapsed || finished.current) return;
+    finished.current = true;
+    onFinish(useAppStore.getState().vehicles.length > 0);
+  }, [hydrated, minimumElapsed, onFinish]);
 
   return (
     <View style={styles.container}>
@@ -79,11 +90,22 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
       </Animated.Text>
 
       <Animated.View style={[styles.footer, { opacity: subtitleAnim }]}>
-        <View style={styles.loadingDots}>
-          <View style={[styles.dot, { backgroundColor: colors.safe }]} />
-          <View style={[styles.dot, { backgroundColor: colors.warning }]} />
-          <View style={[styles.dot, { backgroundColor: colors.urgent }]} />
-        </View>
+        {failed ? (
+          <View style={styles.recovery}>
+            <Text accessibilityRole="alert" style={styles.recoveryText}>
+              Data tersimpan belum dapat dimuat. Data tidak dihapus.
+            </Text>
+            <Pressable accessibilityRole="button" onPress={retry} style={styles.retryButton}>
+              <Text style={styles.retryText}>Coba Lagi</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.loadingDots}>
+            <View style={[styles.dot, { backgroundColor: colors.safe }]} />
+            <View style={[styles.dot, { backgroundColor: colors.warning }]} />
+            <View style={[styles.dot, { backgroundColor: colors.urgent }]} />
+          </View>
+        )}
       </Animated.View>
     </View>
   );
@@ -150,6 +172,26 @@ const styles = StyleSheet.create({
   loadingDots: {
     flexDirection: 'row',
     gap: 8,
+  },
+  recovery: {
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    gap: 12,
+  },
+  recoveryText: {
+    ...typography.bodyMd,
+    color: colors.textInverse,
+    textAlign: 'center',
+  },
+  retryButton: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+  },
+  retryText: {
+    ...typography.bodyMd,
+    color: colors.textInverse,
   },
   dot: {
     width: 8,

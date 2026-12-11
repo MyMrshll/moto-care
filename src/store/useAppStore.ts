@@ -7,6 +7,10 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Vehicle, OilRecord, Settings, AppState } from '../types';
+import { isValid, parseISO, startOfDay } from 'date-fns';
+import { isOdometer, isServiceLimit } from '../utils/validation';
+import { compareOilRecords } from '../utils/statusEngine';
+import { trackStoreHydration } from '../hooks/storeHydration';
 
 const DEFAULT_SETTINGS: Settings = {
   kmLimit: 2500,
@@ -16,7 +20,7 @@ const DEFAULT_SETTINGS: Settings = {
 
 interface AppActions {
   // Vehicle
-  addVehicle: (vehicle: Omit<Vehicle, 'id' | 'createdAt'>) => string;
+  addVehicle: (vehicle: Omit<Vehicle, 'id' | 'createdAt'>, initialRecord?: Omit<OilRecord, 'id' | 'vehicleId'>) => string;
   updateVehicle: (id: string, updates: Partial<Vehicle>) => void;
   removeVehicle: (id: string) => void;
   setActiveVehicle: (id: string) => void;
@@ -37,13 +41,35 @@ interface AppActions {
 
 type AppStore = AppState & AppActions;
 
+function validateVehicle(vehicle: Omit<Vehicle, 'id' | 'createdAt'>) {
+  if (!vehicle.name.trim()) throw new Error('Nama motor wajib diisi');
+  if (!isOdometer(vehicle.currentKM)) throw new Error('KM harus berupa bilangan bulat non-negatif yang valid');
+  if (vehicle.kmLimitOverride !== undefined && !isServiceLimit(vehicle.kmLimitOverride)) throw new Error('Batas KM harus bilangan bulat positif');
+  if (vehicle.dayLimitOverride !== undefined && !isServiceLimit(vehicle.dayLimitOverride)) throw new Error('Batas hari harus bilangan bulat positif');
+}
+
+function validateRecord(record: Omit<OilRecord, 'id'>, records: OilRecord[]) {
+  if (!isOdometer(record.changeKM)) throw new Error('KM servis harus berupa bilangan bulat non-negatif yang valid');
+  const date = parseISO(record.changeDate);
+  if (!isValid(date) || date.getTime() > Date.now()) throw new Error('Tanggal servis tidak valid atau berada di masa depan');
+  // Form servis memakai tanggal lokal; jam pada data lama bukan urutan servis dalam hari itu.
+  const day = startOfDay(date).getTime();
+  for (const existing of records.filter((r) => r.vehicleId === record.vehicleId)) {
+    const existingDay = startOfDay(parseISO(existing.changeDate)).getTime();
+    if ((existingDay < day && existing.changeKM > record.changeKM) ||
+        (existingDay > day && existing.changeKM < record.changeKM)) {
+      throw new Error('KM servis tidak sesuai urutan tanggal riwayat');
+    }
+  }
+}
+
 /** Generate simple unique ID */
 function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
 }
 
 export const useAppStore = create<AppStore>()(
-  persist(
+  persist<AppStore>(
     (set, get) => ({
       // === Initial State ===
       vehicles: [],
@@ -54,8 +80,13 @@ export const useAppStore = create<AppStore>()(
       hasSeenOnboarding: false,
 
       // === Vehicle Actions ===
-      addVehicle: (vehicleData) => {
+      addVehicle: (vehicleData, initialRecord) => {
+        validateVehicle(vehicleData);
         const id = generateId();
+        if (initialRecord) {
+          validateRecord({ ...initialRecord, vehicleId: id }, []);
+          if (initialRecord.changeKM > vehicleData.currentKM) throw new Error('KM servis awal tidak boleh lebih dari odometer saat ini');
+        }
         const vehicle: Vehicle = {
           id,
           ...vehicleData,
@@ -63,17 +94,22 @@ export const useAppStore = create<AppStore>()(
         };
         set((state) => ({
           vehicles: [...state.vehicles, vehicle],
+          oilRecords: initialRecord
+            ? [...state.oilRecords, { ...initialRecord, id: generateId(), vehicleId: id }]
+            : state.oilRecords,
           activeVehicleId: state.activeVehicleId || id, // Set active jika belum ada
         }));
         return id;
       },
 
       updateVehicle: (id, updates) => {
-        set((state) => ({
-          vehicles: state.vehicles.map((v) =>
-            v.id === id ? { ...v, ...updates } : v,
-          ),
-        }));
+        const previous = get().vehicles.find((v) => v.id === id);
+        if (!previous) throw new Error('Kendaraan tidak ditemukan');
+        const vehicle = { ...previous, ...updates, id: previous.id, createdAt: previous.createdAt };
+        validateVehicle(vehicle);
+        const minimumKM = Math.max(previous.currentKM, ...get().oilRecords.filter((r) => r.vehicleId === id).map((r) => r.changeKM));
+        if (vehicle.currentKM < minimumKM) throw new Error('Odometer tidak boleh lebih kecil dari KM sebelumnya atau riwayat servis');
+        set((state) => ({ vehicles: state.vehicles.map((v) => v.id === id ? vehicle : v) }));
       },
 
       removeVehicle: (id) => {
@@ -91,26 +127,27 @@ export const useAppStore = create<AppStore>()(
       },
 
       setActiveVehicle: (id) => {
-        set({ activeVehicleId: id });
+        if (get().vehicles.some((v) => v.id === id)) set({ activeVehicleId: id });
       },
 
       updateKM: (vehicleId, km) => {
-        set((state) => ({
-          vehicles: state.vehicles.map((v) =>
-            v.id === vehicleId ? { ...v, currentKM: km } : v,
-          ),
-        }));
+        get().updateVehicle(vehicleId, { currentKM: km });
       },
 
       // === Oil Record Actions ===
       addOilRecord: (recordData) => {
+        if (!get().vehicles.some((v) => v.id === recordData.vehicleId)) throw new Error('Kendaraan tidak ditemukan');
+        validateRecord(recordData, get().oilRecords);
         const id = generateId();
         const record: OilRecord = { id, ...recordData };
         set((state) => ({
           oilRecords: [...state.oilRecords, record],
+          vehicles: state.vehicles.map((vehicle) =>
+            vehicle.id === recordData.vehicleId
+              ? { ...vehicle, currentKM: Math.max(vehicle.currentKM, recordData.changeKM) }
+              : vehicle,
+          ),
         }));
-        // Juga update currentKM kendaraan
-        get().updateKM(recordData.vehicleId, recordData.changeKM);
         return id;
       },
 
@@ -122,6 +159,8 @@ export const useAppStore = create<AppStore>()(
 
       // === Settings Actions ===
       updateSettings: (newSettings) => {
+        if (newSettings.kmLimit !== undefined && !isServiceLimit(newSettings.kmLimit)) throw new Error('Batas KM harus bilangan bulat positif');
+        if (newSettings.dayLimit !== undefined && !isServiceLimit(newSettings.dayLimit)) throw new Error('Batas hari harus bilangan bulat positif');
         set((state) => ({
           settings: { ...state.settings, ...newSettings },
         }));
@@ -150,6 +189,7 @@ export const useAppStore = create<AppStore>()(
     {
       name: 'motocare-storage',
       storage: createJSONStorage(() => AsyncStorage),
+      onRehydrateStorage: trackStoreHydration,
     },
   ),
 );
@@ -161,11 +201,11 @@ export const selectActiveVehicle = (state: AppStore) =>
 export const selectVehicleRecords = (vehicleId: string) => (state: AppStore) =>
   state.oilRecords
     .filter((r) => r.vehicleId === vehicleId)
-    .sort((a, b) => new Date(b.changeDate).getTime() - new Date(a.changeDate).getTime());
+    .sort(compareOilRecords);
 
 export const selectLatestRecord = (vehicleId: string) => (state: AppStore) => {
   const records = state.oilRecords
     .filter((r) => r.vehicleId === vehicleId)
-    .sort((a, b) => new Date(b.changeDate).getTime() - new Date(a.changeDate).getTime());
+    .sort(compareOilRecords);
   return records[0] || null;
 };

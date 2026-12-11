@@ -19,6 +19,7 @@ import { typography } from '../theme/typography';
 import { layout, spacing } from '../theme/spacing';
 import { useAppStore } from '../store/useAppStore';
 import { calculateOilStatus } from '../utils/statusEngine';
+import { useAppClock } from '../hooks/useAppClock';
 import { VehicleCard } from '../components/VehicleCard';
 import { GarageSummaryCard } from '../components/GarageSummaryCard';
 import { ActionButton } from '../components/ActionButton';
@@ -36,20 +37,20 @@ export function VehicleListScreen({ onAddVehicle, onViewDetail }: VehicleListScr
   const oilRecords = useAppStore((s) => s.oilRecords);
   const settings = useAppStore((s) => s.settings);
 
-  const [refreshing, setRefreshing] = useState(false);
+  const { now, refresh } = useAppClock();
   const [filter, setFilter] = useState<'ALL' | 'ATTENTION'>('ALL');
 
   // Kalkulasi data status tiap kendaraan
   const vehiclesWithStatus = useMemo(() => {
     return vehicles.map((v) => {
       const records = oilRecords.filter((r) => r.vehicleId === v.id);
-      const statusData = calculateOilStatus(v, records, settings);
+      const statusData = calculateOilStatus(v, records, settings, now);
       return {
         vehicle: v,
         statusData,
       };
     });
-  }, [vehicles, oilRecords, settings]);
+  }, [vehicles, oilRecords, settings, now]);
 
   // Statistik garasi
   const stats = useMemo(() => {
@@ -99,11 +100,8 @@ export function VehicleListScreen({ onAddVehicle, onViewDetail }: VehicleListScr
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              setTimeout(() => setRefreshing(false), 400);
-            }}
+            refreshing={false}
+            onRefresh={refresh}
           />
         }
         showsVerticalScrollIndicator={false}

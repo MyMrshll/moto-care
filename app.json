@@ -2,7 +2,7 @@
   "expo": {
     "name": "MotoCare",
     "slug": "MotoCare",
-    "version": "1.1.0",
+    "version": "1.1.1-rc.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "com.motocare.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -25,7 +25,8 @@
     },
     "plugins": [
       "expo-splash-screen",
-      "expo-font"
+      "expo-font",
+      "expo-notifications"
     ]
   }
 }

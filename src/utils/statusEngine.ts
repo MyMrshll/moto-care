@@ -8,7 +8,8 @@
  * Status: SAFE 🟢 → WARNING 🟡 → URGENT 🔴
  */
 
-import { differenceInDays } from 'date-fns';
+import { differenceInCalendarDays, parseISO } from 'date-fns';
+import { isOdometer, isServiceLimit } from './validation';
 import { OilRecord, OilStatus, OilStatusData, Settings, Vehicle } from '../types';
 
 const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +18,12 @@ const DEFAULT_SETTINGS: Settings = {
   notificationEnabled: true,
 };
 
+export function compareOilRecords(a: OilRecord, b: OilRecord): number {
+  // Urutkan hari lokal, lalu KM; ID menjadi pemutus seri yang stabil tanpa memakai jam legacy.
+  return differenceInCalendarDays(parseISO(b.changeDate), parseISO(a.changeDate)) ||
+    b.changeKM - a.changeKM || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /**
  * Hitung status oli untuk kendaraan tertentu
  */
@@ -24,11 +31,13 @@ export function calculateOilStatus(
   vehicle: Vehicle,
   records: OilRecord[],
   settings: Settings = DEFAULT_SETTINGS,
+  now: Date = new Date(),
 ): OilStatusData {
   // Cari record terbaru untuk kendaraan ini
   const vehicleRecords = records
-    .filter((r) => r.vehicleId === vehicle.id)
-    .sort((a, b) => new Date(b.changeDate).getTime() - new Date(a.changeDate).getTime());
+    .filter((r) => r.vehicleId === vehicle.id && isOdometer(r.changeKM) &&
+      Number.isFinite(parseISO(r.changeDate).getTime()) && parseISO(r.changeDate) <= now)
+    .sort(compareOilRecords);
 
   const lastRecord = vehicleRecords[0] || null;
 
@@ -45,11 +54,13 @@ export function calculateOilStatus(
     };
   }
 
-  const effectiveKmLimit = vehicle.kmLimitOverride || settings.kmLimit;
-  const effectiveDayLimit = vehicle.dayLimitOverride || settings.dayLimit;
+  const effectiveKmLimit = isServiceLimit(vehicle.kmLimitOverride ?? settings.kmLimit)
+    ? vehicle.kmLimitOverride ?? settings.kmLimit : DEFAULT_SETTINGS.kmLimit;
+  const effectiveDayLimit = isServiceLimit(vehicle.dayLimitOverride ?? settings.dayLimit)
+    ? vehicle.dayLimitOverride ?? settings.dayLimit : DEFAULT_SETTINGS.dayLimit;
 
-  const kmDiff = vehicle.currentKM - lastRecord.changeKM;
-  const daysDiff = differenceInDays(new Date(), new Date(lastRecord.changeDate));
+  const kmDiff = Math.max(0, vehicle.currentKM - lastRecord.changeKM);
+  const daysDiff = Math.max(0, differenceInCalendarDays(now, parseISO(lastRecord.changeDate)));
 
   const kmRemaining = Math.max(0, effectiveKmLimit - kmDiff);
   const daysRemaining = Math.max(0, effectiveDayLimit - daysDiff);
