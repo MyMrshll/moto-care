@@ -20,6 +20,7 @@ import { InputField } from '../components/InputField';
 import { ActionButton } from '../components/ActionButton';
 import { useAppStore } from '../store/useAppStore';
 import { Bike } from 'lucide-react-native';
+import { parseOdometer, parseServiceDate } from '../utils/validation';
 
 interface AddVehicleScreenProps {
   onComplete: () => void;
@@ -29,13 +30,13 @@ interface AddVehicleScreenProps {
 
 export function AddVehicleScreen({ onComplete, onBack, isModal = false }: AddVehicleScreenProps) {
   const addVehicle = useAppStore((s) => s.addVehicle);
-  const addOilRecord = useAppStore((s) => s.addOilRecord);
 
   const [name, setName] = useState('');
   const [plateNumber, setPlateNumber] = useState('');
   const [brand, setBrand] = useState('');
   const [currentKM, setCurrentKM] = useState('');
   const [lastChangeKM, setLastChangeKM] = useState('');
+  const [lastChangeDate, setLastChangeDate] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
 
@@ -47,17 +48,20 @@ export function AddVehicleScreen({ onComplete, onBack, isModal = false }: AddVeh
     }
     if (!currentKM.trim()) {
       newErrors.currentKM = 'KM saat ini wajib diisi';
-    } else if (isNaN(Number(currentKM)) || Number(currentKM) < 0) {
+    } else if (parseOdometer(currentKM) === null) {
       newErrors.currentKM = 'KM harus berupa angka positif';
     }
     if (!lastChangeKM.trim()) {
       newErrors.lastChangeKM = 'KM ganti oli terakhir wajib diisi';
-    } else if (isNaN(Number(lastChangeKM)) || Number(lastChangeKM) < 0) {
+    } else if (parseOdometer(lastChangeKM) === null) {
       newErrors.lastChangeKM = 'KM harus berupa angka positif';
     } else if (Number(lastChangeKM) > Number(currentKM)) {
       newErrors.lastChangeKM = 'KM ganti oli tidak boleh lebih dari KM saat ini';
     }
 
+    if (!parseServiceDate(lastChangeDate)) {
+      newErrors.lastChangeDate = 'Isi tanggal servis sebenarnya (YYYY-MM-DD), tidak boleh di masa depan';
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   }
@@ -67,24 +71,20 @@ export function AddVehicleScreen({ onComplete, onBack, isModal = false }: AddVeh
 
     setLoading(true);
     try {
-      const vehicleId = addVehicle({
+      addVehicle({
         name: name.trim(),
         plateNumber: plateNumber.trim() ? plateNumber.trim().toUpperCase() : undefined,
         brand: brand.trim() ? brand.trim() : undefined,
         currentKM: Number(currentKM),
-      });
-
-      // Tambah record oli awal
-      addOilRecord({
-        vehicleId,
+      }, {
         changeKM: Number(lastChangeKM),
-        changeDate: new Date().toISOString(),
+        changeDate: parseServiceDate(lastChangeDate)!.toISOString(),
         notes: 'Data awal',
       });
 
       onComplete();
     } catch (err) {
-      Alert.alert('Error', 'Gagal menyimpan kendaraan. Coba lagi.');
+      Alert.alert('Error', err instanceof Error ? err.message : 'Gagal menyimpan kendaraan. Coba lagi.');
     } finally {
       setLoading(false);
     }
@@ -162,6 +162,16 @@ export function AddVehicleScreen({ onComplete, onBack, isModal = false }: AddVeh
             keyboardType="numeric"
             suffix="km"
             helperText="Perkiraan KM saat terakhir ganti oli"
+          />
+          <InputField
+            label="TANGGAL GANTI OLI TERAKHIR"
+            placeholder="YYYY-MM-DD"
+            value={lastChangeDate}
+            onChangeText={setLastChangeDate}
+            error={errors.lastChangeDate}
+            autoCapitalize="none"
+            maxLength={10}
+            helperText="Tanggal servis sebenarnya, bukan tanggal mendaftarkan motor"
           />
         </View>
 

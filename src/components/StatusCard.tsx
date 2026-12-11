@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { OilStatus, OilStatusData } from '../types';
+import { OilStatusData } from '../types';
 import { colors, statusColors } from '../theme/colors';
 import { typography } from '../theme/typography';
 import { layout, spacing } from '../theme/spacing';
@@ -49,7 +49,7 @@ export function StatusCard({ vehicleName, statusData }: StatusCardProps) {
             {Math.max(0, Math.round(100 - statusData.percentUsed))}%
           </Text>
         </View>
-        <ProgressBar percent={statusData.percentUsed} height={10} />
+        <ProgressBar percent={statusData.percentUsed} status={statusData.status} height={10} />
       </View>
 
       {/* Stats Grid */}

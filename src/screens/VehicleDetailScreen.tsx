@@ -2,7 +2,7 @@
  * VehicleDetailScreen — Detail kendaraan, edit info & riwayat servis lengkap
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { format } from 'date-fns';
@@ -18,12 +18,13 @@ import { EditVehicleModal } from '../components/EditVehicleModal';
 import { VehicleDropdown } from '../components/VehicleDropdown';
 import { useAppStore, selectActiveVehicle, selectVehicleRecords } from '../store/useAppStore';
 import { calculateOilStatus, formatKM } from '../utils/statusEngine';
+import { useAppClock } from '../hooks/useAppClock';
 import { Ruler, Calendar, ArrowLeft, Edit3, Gauge, CheckCircle2, ShieldAlert } from 'lucide-react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 interface VehicleDetailScreenProps {
   vehicleId?: string;
-  onOilChange: () => void;
+  onOilChange: (vehicleId: string) => void;
   onBack?: () => void;
   onAddVehicle?: () => void;
 }
@@ -43,6 +44,9 @@ export function VehicleDetailScreen({
 
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(vehicleId || null);
   const [showEditModal, setShowEditModal] = useState(false);
+  const { now } = useAppClock();
+
+  useEffect(() => setSelectedVehicleId(vehicleId || null), [vehicleId]);
 
   // Tentukan kendaraan mana yang ditampilkan
   const targetVehicle = useMemo(() => {
@@ -58,8 +62,8 @@ export function VehicleDetailScreen({
 
   const statusData = useMemo(() => {
     if (!targetVehicle) return null;
-    return calculateOilStatus(targetVehicle, records, settings);
-  }, [targetVehicle, records, settings]);
+    return calculateOilStatus(targetVehicle, records, settings, now);
+  }, [targetVehicle, records, settings, now]);
 
   if (!targetVehicle || !statusData) {
     return (
@@ -195,7 +199,7 @@ export function VehicleDetailScreen({
             <Text style={styles.oilLifeLabel}>tersisa</Text>
           </View>
 
-          <ProgressBar percent={statusData.percentUsed} height={12} />
+          <ProgressBar percent={statusData.percentUsed} status={statusData.status} height={12} />
 
           <View style={styles.oilLifeDetails}>
             <View style={styles.detailItem}>
@@ -234,7 +238,7 @@ export function VehicleDetailScreen({
 
         {/* Actions Container */}
         <View style={styles.actionContainer}>
-          <ActionButton title="Catat Ganti Oli" onPress={onOilChange} fullWidth size="lg" />
+          <ActionButton title="Catat Ganti Oli" onPress={() => onOilChange(targetVehicle.id)} fullWidth size="lg" />
 
           <ActionButton
             title="Edit Detail Motor"

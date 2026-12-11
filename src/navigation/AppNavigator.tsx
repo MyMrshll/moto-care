@@ -3,7 +3,7 @@
  * Fitur 1.1.0: 4 Main Tabs (Beranda, Garasi Motor, Detail & Riwayat, Pengaturan)
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { notificationService } from '../services/notificationService';
 import { useAppStore } from '../store/useAppStore';
@@ -29,7 +29,7 @@ type RootStackParamList = {
   AddVehicle: { isModal?: boolean } | undefined;
   MainTabs: { screen?: string } | undefined;
   VehicleDetailStack: { vehicleId: string };
-  OilChange: undefined;
+  OilChange: { vehicleId: string };
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -141,7 +141,7 @@ function MainTabs({ navigation }: any) {
         {() => (
           <DashboardScreen
             onAddVehicle={() => navigation.navigate('AddVehicle', { isModal: true })}
-            onOilChange={() => navigation.navigate('OilChange')}
+            onOilChange={(vehicleId) => navigation.navigate('OilChange', { vehicleId })}
           />
         )}
       </Tab.Screen>
@@ -170,7 +170,7 @@ function MainTabs({ navigation }: any) {
       >
         {() => (
           <VehicleDetailScreen
-            onOilChange={() => navigation.navigate('OilChange')}
+            onOilChange={(vehicleId) => navigation.navigate('OilChange', { vehicleId })}
             onAddVehicle={() => navigation.navigate('AddVehicle', { isModal: true })}
           />
         )}
@@ -190,29 +190,40 @@ function MainTabs({ navigation }: any) {
 export function AppNavigator() {
   const [showSplash, setShowSplash] = useState(true);
   const [initialRoute, setInitialRoute] = useState<'AddVehicle' | 'MainTabs'>('AddVehicle');
-  const navigationRef = useNavigationContainerRef();
+  const navigationRef = useNavigationContainerRef<RootStackParamList>();
+  const pendingNotification = useRef<Record<string, unknown> | null>(null);
+
+  const openPendingNotification = useCallback(() => {
+    if (!navigationRef.isReady() || !useAppStore.persist.hasHydrated()) return;
+    const data = pendingNotification.current;
+    if (!data) return;
+    pendingNotification.current = null;
+    const vehicleId = typeof data.vehicleId === 'string' ? data.vehicleId : null;
+    const state = useAppStore.getState();
+    // Deleted/invalid IDs must never fall back to a different motor's form.
+    if (vehicleId && !state.vehicles.some((v) => v.id === vehicleId)) return;
+    if (data.screen === 'OilChange') {
+      if (!vehicleId) return;
+      state.setActiveVehicle(vehicleId);
+      navigationRef.navigate('OilChange', { vehicleId });
+    } else {
+      navigationRef.navigate('MainTabs');
+    }
+  }, [navigationRef]);
 
   useEffect(() => {
     if (showSplash) return;
 
     const unsubscribe = notificationService.setupResponseListener((data) => {
-      if (data?.vehicleId) {
-        useAppStore.getState().setActiveVehicle(data.vehicleId);
-      }
-
-      if (navigationRef.isReady()) {
-        if (data?.screen === 'OilChange') {
-          navigationRef.navigate('OilChange' as never);
-        } else {
-          navigationRef.navigate('MainTabs' as never);
-        }
-      }
+      if (!data || typeof data !== 'object') return;
+      pendingNotification.current = data;
+      openPendingNotification();
     });
 
     return () => {
       unsubscribe();
     };
-  }, [showSplash, navigationRef]);
+  }, [showSplash, openPendingNotification]);
 
   if (showSplash) {
     return (
@@ -227,7 +238,7 @@ export function AppNavigator() {
 
   return (
     <>
-      <NavigationContainer ref={navigationRef}>
+      <NavigationContainer ref={navigationRef} onReady={openPendingNotification}>
         <Stack.Navigator
           initialRouteName={initialRoute}
           screenOptions={{ headerShown: false, animation: 'slide_from_right' }}
@@ -248,7 +259,7 @@ export function AppNavigator() {
             {({ navigation, route }) => (
               <VehicleDetailScreen
                 vehicleId={route.params?.vehicleId}
-                onOilChange={() => navigation.navigate('OilChange')}
+                onOilChange={(vehicleId) => navigation.navigate('OilChange', { vehicleId })}
                 onBack={() => navigation.goBack()}
                 onAddVehicle={() => navigation.navigate('AddVehicle', { isModal: true })}
               />
@@ -259,8 +270,9 @@ export function AppNavigator() {
             name="OilChange"
             options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
           >
-            {({ navigation }) => (
+            {({ navigation, route }) => (
               <OilChangeScreen
+                vehicleId={route.params.vehicleId}
                 onComplete={() => navigation.goBack()}
                 onBack={() => navigation.goBack()}
               />

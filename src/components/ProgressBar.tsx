@@ -1,26 +1,27 @@
 /**
  * ProgressBar — Oil Life Remaining Bar
- * Warna berubah dinamis: hijau → kuning → merah
+ * Warna mengikuti OilStatus dari status engine.
  */
 
 import React from 'react';
-import { View, StyleSheet, Animated } from 'react-native';
-import { colors } from '../theme/colors';
-import { layout } from '../theme/spacing';
+import { View, StyleSheet } from 'react-native';
+import { colors, statusColors } from '../theme/colors';
+import { OilStatus } from '../types';
 
 interface ProgressBarProps {
   /** Persentase 0-100 (100 = oli habis) */
   percent: number;
+  status: OilStatus;
   height?: number;
   showTrack?: boolean;
 }
 
-export function ProgressBar({ percent, height = 8, showTrack = true }: ProgressBarProps) {
+export function ProgressBar({ percent, status, height = 8, showTrack = true }: ProgressBarProps) {
   const clampedPercent = Math.min(100, Math.max(0, percent));
   // Invert: 100% used → bar kosong, 0% used → bar penuh
   const remaining = 100 - clampedPercent;
 
-  const barColor = getBarColor(clampedPercent);
+  const barColor = statusColors[status.toLowerCase() as keyof typeof statusColors].main;
 
   return (
     <View style={[styles.track, { height }, !showTrack && { backgroundColor: 'transparent' }]}>
@@ -37,12 +38,6 @@ export function ProgressBar({ percent, height = 8, showTrack = true }: ProgressB
       />
     </View>
   );
-}
-
-function getBarColor(percentUsed: number): string {
-  if (percentUsed >= 80) return colors.urgent;
-  if (percentUsed >= 60) return colors.warning;
-  return colors.safe;
 }
 
 const styles = StyleSheet.create({

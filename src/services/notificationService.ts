@@ -1,10 +1,10 @@
 import { Platform, Alert } from 'react-native';
+import type { PlannedReminder } from './reminderPlanner';
 
 let Notifications: typeof import('expo-notifications') | null = null;
 
-// Di Expo Go SDK 53+, import expo-notifications melemparkan error jika dipanggil langsung di top-level.
-// Dengan try-catch, aplikasi tidak akan pernah muncul layar merah (RedBox) di Expo Go,
-// dan notifikasi tetap berjalan normal pada Standalone Build / Development Build.
+// Native notifications may be unavailable in a browser or client build.
+// Keep the app usable without treating an in-app preview as an OS notification.
 try {
   if (Platform.OS !== 'web') {
     Notifications = require('expo-notifications');
@@ -46,87 +46,82 @@ async function setupAndroidChannel() {
 }
 
 export const notificationService = {
+  async getScheduledReminders() {
+    if (Platform.OS === 'web' || !Notifications) return [];
+    return Notifications.getAllScheduledNotificationsAsync();
+  },
+
+  async cancelScheduledReminder(identifier: string) {
+    if (Platform.OS === 'web' || !Notifications) return;
+    await Notifications.cancelScheduledNotificationAsync(identifier);
+  },
+
+  /** Silent read; never launches a permission dialog. null means native support is unavailable. */
+  async getPermissions() {
+    const notifications = Notifications;
+    if (Platform.OS === 'web' || !notifications) return null;
+    const permissions = await notifications.getPermissionsAsync();
+    return {
+      ...permissions,
+      granted: permissions.granted || permissions.status === 'granted'
+        || permissions.ios?.status === notifications.IosAuthorizationStatus.PROVISIONAL
+        || permissions.ios?.status === notifications.IosAuthorizationStatus.EPHEMERAL,
+    };
+  },
+
+  /** Native adapter only: coordinator decides which service-cycle phases are needed. */
+  async scheduleReminder(reminder: PlannedReminder, isCurrent: () => boolean = () => true): Promise<boolean> {
+    const notifications = Notifications;
+    if (Platform.OS === 'web' || !notifications) return false;
+    if (!(await this.getPermissions())?.granted) return false;
+    await setupAndroidChannel();
+    if (!isCurrent()) return false;
+    // Permissions/channel setup can outlast a deadline; Expo Android drops past DATEs.
+    const fireAt = reminder.fireAt !== null && reminder.fireAt > Date.now() ? reminder.fireAt : null;
+    await notifications.scheduleNotificationAsync({
+      identifier: reminder.identifier,
+      content: {
+        title: reminder.title,
+        body: reminder.body,
+        data: {
+          vehicleId: reminder.vehicleId, screen: 'OilChange',
+          reminderKey: reminder.dedupeKey, fireAt,
+          reminderSignature: JSON.stringify(reminder),
+        },
+        sound: true,
+        priority: notifications.AndroidNotificationPriority.MAX,
+      },
+      trigger: fireAt === null
+        ? { channelId: 'motocare-reminders' }
+        : { type: notifications.SchedulableTriggerInputTypes.DATE, date: new Date(fireAt), channelId: 'motocare-reminders' },
+    });
+    return true;
+  },
+
   /**
    * Meminta izin (permission) untuk mengirim notifikasi
    */
-  async requestPermissions() {
+  async requestPermissions(isCurrent: () => boolean = () => true, onRequest?: () => void) {
     const notifications = Notifications;
     if (Platform.OS === 'web' || !notifications) return false;
 
     try {
       await setupAndroidChannel();
 
-      const { status: existingStatus } = await notifications.getPermissionsAsync();
-      let finalStatus = existingStatus;
-
-      if (existingStatus !== 'granted') {
-        const { status } = await notifications.requestPermissionsAsync();
-        finalStatus = status;
-      }
-
-      return finalStatus === 'granted';
+      const existing = await this.getPermissions();
+      if (existing?.granted) return true;
+      if (!existing?.canAskAgain || !isCurrent()) return false;
+      onRequest?.();
+      const result = await notifications.requestPermissionsAsync({
+        ios: { allowAlert: true, allowBadge: true, allowSound: true },
+      });
+      return result.granted || result.status === 'granted'
+        || result.ios?.status === notifications.IosAuthorizationStatus.PROVISIONAL
+        || result.ios?.status === notifications.IosAuthorizationStatus.EPHEMERAL;
     } catch (e) {
       console.warn('Error requesting notification permissions:', e);
       return false;
     }
-  },
-
-  /**
-   * Menjadwalkan notifikasi peringatan ganti oli berdasarkan sisa hari.
-   */
-  async scheduleOilReminder(vehicleId: string, vehicleName: string, daysRemaining: number) {
-    const notifications = Notifications;
-    if (Platform.OS === 'web' || !notifications) return;
-
-    try {
-      await this.cancelReminder(vehicleId);
-
-      if (daysRemaining <= 0) return;
-
-      const triggerDays = daysRemaining - 3;
-      if (triggerDays > 0) {
-        await setupAndroidChannel();
-        await notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Waktunya Servis & Ganti Oli! 🛢️',
-            body: `Oli motor ${vehicleName} sudah mendekati batas pemakaian. Segera lakukan penggantian oli agar performa mesin tetap prima!`,
-            data: { vehicleId, screen: 'OilChange' },
-            sound: true,
-            priority: notifications.AndroidNotificationPriority.MAX,
-          },
-          trigger: {
-            type: notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-            seconds: triggerDays * 24 * 60 * 60,
-            channelId: 'motocare-reminders',
-          },
-          identifier: `reminder-${vehicleId}`,
-        });
-      }
-    } catch (e) {
-      console.warn('Schedule notification error:', e);
-    }
-  },
-
-  /**
-   * Membatalkan notifikasi untuk motor tertentu
-   */
-  async cancelReminder(vehicleId: string) {
-    const notifications = Notifications;
-    if (Platform.OS === 'web' || !notifications) return;
-    try {
-      await notifications.cancelScheduledNotificationAsync(`reminder-${vehicleId}`);
-    } catch (e) {}
-  },
-
-  /**
-   * Membatalkan semua notifikasi
-   */
-  async cancelAll() {
-    const notifications = Notifications;
-    if (Platform.OS === 'web' || !notifications) return;
-    try {
-      await notifications.cancelAllScheduledNotificationsAsync();
-    } catch (e) {}
   },
 
   /**
@@ -142,13 +137,10 @@ export const notificationService = {
     const notifications = Notifications;
 
     if (!notifications) {
-      // Saat diuji di Expo Go SDK 53+, berikan tes notifikasi banner/alert interaktif
-      setTimeout(() => {
-        Alert.alert(
-          '🔔 Pengingat Ganti Oli MotoCare',
-          `Pengingat untuk ${targetVehicle} berhasil dipemicu! (Pengingat otomatis aktif H-3 sebelum oli habis).`
-        );
-      }, 1500);
+      Alert.alert(
+        'Pratinjau dalam Aplikasi',
+        `Ini hanya alert dalam aplikasi untuk ${targetVehicle}, bukan notifikasi sistem. Notifikasi native tidak tersedia di klien ini. Gunakan development build atau build native untuk menguji pengingat OS.`,
+      );
       return;
     }
 
@@ -163,7 +155,7 @@ export const notificationService = {
       await notifications.scheduleNotificationAsync({
         content: {
           title: '🔔 Pengingat Ganti Oli MotoCare',
-          body: `Sistem pengingat aktif! Kami akan mengingatkan Anda saat oli motor ${targetVehicle} perlu diganti.`,
+          body: `Ini hanya tes notifikasi lokal untuk ${targetVehicle}, bukan konfirmasi status pengingat otomatis.`,
           data: { vehicleName, screen: 'MainTabs' },
           sound: true,
           priority: notifications.AndroidNotificationPriority.MAX,
@@ -175,7 +167,7 @@ export const notificationService = {
         },
       });
 
-      Alert.alert('Notifikasi Dipemicu 🎉', 'Notifikasi pengingat akan muncul sebagai banner di atas layar dalam 2 detik!');
+      Alert.alert('Tes Dijadwalkan', 'Tes notifikasi lokal dijadwalkan sekitar 2 detik. Waktu dan tampilannya bergantung pada izin serta pengaturan sistem perangkat.');
     } catch (e) {
       console.error('Test notification error:', e);
       Alert.alert('Error', 'Gagal menjadwalkan notifikasi');
@@ -188,33 +180,39 @@ export const notificationService = {
   setupResponseListener(onNotificationClick: (data: any) => void) {
     const notifications = Notifications;
     if (!notifications) return () => {};
-
+    let active = true;
+    let subscription: ReturnType<typeof notifications.addNotificationResponseReceivedListener> | undefined;
+    const handled = new Set<string>();
+    const receive = (response: import('expo-notifications').NotificationResponse | null) => {
+      if (!active || !response) return;
+      const request = response.notification.request;
+      const data = request.content.data;
+      const key = JSON.stringify([request.identifier, response.actionIdentifier, response.notification.date]);
+      if (!data || handled.has(key)) return;
+      handled.add(key);
+      try {
+        onNotificationClick(data);
+      } finally {
+        try {
+          notifications.clearLastNotificationResponse();
+        } catch (error) {
+          console.warn('Could not clear handled notification response:', error);
+        }
+      }
+    };
     try {
-      const subscription = notifications.addNotificationResponseReceivedListener((response) => {
-        const data = response?.notification?.request?.content?.data;
-        if (data) {
-          onNotificationClick(data);
-        }
+      subscription = notifications.addNotificationResponseReceivedListener(receive);
+      notifications.getLastNotificationResponseAsync().then(receive).catch((error) => {
+        console.warn('Error fetching last notification response:', error);
       });
-
-      notifications.getLastNotificationResponseAsync().then((response) => {
-        if (response) {
-          const data = response?.notification?.request?.content?.data;
-          if (data) {
-            onNotificationClick(data);
-          }
-        }
-      }).catch((err) => {
-        console.warn('Error fetching last notification response:', err);
-      });
-
-      return () => {
-        subscription.remove();
-      };
-    } catch (e) {
-      console.warn('Error setting up notification response listener:', e);
-      return () => {};
+    } catch (error) {
+      console.warn('Error setting up notification response listener:', error);
     }
+    return () => {
+      if (!active) return;
+      active = false;
+      subscription?.remove();
+    };
   }
 };
 

@@ -1,4 +1,4 @@
-name: MotoCare Release Pipeline
+name: MotoCare Release Draft
 
 on:
   push:
@@ -6,47 +6,54 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
-    name: Create GitHub Release
+  quality:
+    name: Quality gates
+    permissions:
+      contents: read
+    uses: ./.github/workflows/quality.yml
+
+  draft-release:
+    name: Draft version release (no binary)
+    needs: quality
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
     runs-on: ubuntu-latest
-
+    timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
-      - name: 📥 Checkout Repository
-        uses: actions/checkout@v4
+      - name: Validate version tag
+        shell: bash
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf 'Tag harus berbentuk vMAJOR.MINOR.PATCH: %s\n' "$VERSION_TAG" >&2
+            exit 1
+          fi
 
-      - name: 🟢 Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: 📦 Install Dependencies
-        run: npm ci
-
-      - name: 🚀 Setup Expo & EAS CLI
-        uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-          expo-version: latest
-
-      - name: 📢 Create Release Draft
+      - name: Create draft for manual review
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ github.token }}
           tag_name: ${{ github.ref_name }}
-          name: MotoCare Release ${{ github.ref_name }}
-          body: |
-            ## 📱 MotoCare Release ${{ github.ref_name }}
-            
-            Aplikasi pengingat dan pemantau jadwal ganti oli motor pintar.
-            
-            ### 🛠 Catatan Rilis:
-            - Fitur Manajemen Kendaraan & Log Ganti Oli
-            - Kalkulasi otomatis status oli (Aman, Perlu Perhatian, Segera Ganti)
-            - Notifikasi pengingat otomatis
-            - UI & Theme terintegrasi
-          draft: false
+          name: MotoCare ${{ github.ref_name }}
+          draft: true
           prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          make_latest: 'false'
+          body: |
+            Draf catatan rilis untuk ditinjau manual setelah quality gates selesai.
+
+            Workflow ini hanya memeriksa tipe, tes, kompatibilitas Expo, Expo Doctor,
+            dan ekspor bundle JavaScript Android. Tidak ada APK yang dibuat atau
+            dilampirkan; signing, instalasi, dan pengujian native belum dibuktikan.
+
+            Lengkapi changelog dan bukti pengujian perangkat sebelum mempertimbangkan
+            distribusi. Draf ini bukan publikasi produksi.
